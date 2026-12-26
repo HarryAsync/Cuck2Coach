@@ -98,7 +98,7 @@ function journey(j, i) {
   const more = j.ends.slice(1);
   return el('section.journey', { id: 'j' + i },
     el('button.top', { ariaExpanded: String(is), onclick: () => { if (is) open.delete(j.id); else open.add(j.id); draw(); } },
-      el('b', null, `${is ? '▾' : '▸'} ${root.name} → ${e ? S.kinds[e.kind].label.toLowerCase() : 'no known end'}`),
+      el('b', null, `${is ? '▾' : '▸'} ${root.entry.text ? root.entry.label.replace(/^[^:]*: /, '') : root.name} → ${e ? S.kinds[e.kind].label.toLowerCase() : 'no known end'}`),
       el('small', null, `Changed: ${j.steps.filter(s => S.nodes[s.id].changed).map(s => S.nodes[s.id].name).join(', ')}${j.why.length ? '. ' + j.why[0][0].toUpperCase() + j.why.join(', ').slice(1) : ''}.`)),
     is && el('ol', null,
       j.steps.map((s, k) => { const n = S.nodes[s.id]; return el('li' + (n.changed ? '.chg' : ''), null,

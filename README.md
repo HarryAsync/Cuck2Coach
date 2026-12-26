@@ -1,21 +1,36 @@
 # Cuck2Coach
 
-A VS Code extension that helps you **understand a code change before you push it**. It maps the flows a change touches, shows its impact on callers, explains changed functions line by line, checks the change against your plan, and quizzes you on it.
+A VS Code extension with one job: **show what a code change can break, from start to end, before you push it, and give you the prompt to fix it.**
 
 > The extension itself is still called **FlowLens** inside VS Code (command names, panel title). Only the repository is named Cuck2Coach.
 
-## Features
+## What you get
 
-- **Review a change**: pick what to compare:
-  - your uncommitted changes
-  - your current branch against another branch
-  - a pushed branch (opened in a separate copy, so your work is not touched)
-  - a GitHub pull request (also opened in a separate copy)
-- **Flows and impact**: uses the language server (document symbols and call hierarchy) to find changed functions, the functions that call them, and the flows they belong to. Test code is marked separately.
-- **Line-by-line explanations**: hover a changed function or run *FlowLens: Explain This Function* to get what it does, how its behaviour changed, what a reviewer should check, and one sentence per line. Answers are cached, so each function costs one request.
-- **Plan check**: paste your plan (or use the PR description) and see each item marked *done*, *partial* or *missing*, plus behaviour the diff adds that the plan doesn't mention.
-- **Quiz**: five questions with answers and source locations, to test that you really understand the change.
-- **Source Control view**: changed files are listed in their own Source Control group with diffs.
+1. **A conclusion on top**, such as *Don't push yet: 2 problems*. It never says "safe": finding nothing is not a proof.
+2. **Problems.** Each one says what goes wrong, where, and how to fix it. **Copy fix prompt** puts a ready prompt on the clipboard for Claude Code, Cursor or another agent. Read it before you paste it, above all when you review someone else's code.
+3. **Couldn't check.** What the review did not see, so that silence is not taken for "all good".
+4. **Journeys.** The way from where the code starts (a web request, a screen, a job), through what changed, to what it ends in (database, payment, outside service, queue). What a caller does with the result afterwards belongs to it too. The 4 riskiest are shown first, more on request.
+
+### The 4 checks
+
+| Check | Looks for |
+| --- | --- |
+| Security | missing login or permission checks, injection, secrets in the code |
+| Breaking changes | callers, clients or stored data that rely on the old behaviour |
+| Edge cases and failures | empty, negative or repeated input, failed calls, doing something twice |
+| Data safety | writes that are lost, half done, wrong or impossible to undo |
+
+Two things are found without Claude and shown at once: deleted functions whose name is still used, and secrets in the change.
+
+The **Details** tab has the rest: callers, tests and an explanation for each changed function, a comparison with your plan, and the limits of the review. Hovering a function offers a line-by-line explanation.
+
+## What you can review
+
+- your uncommitted changes
+- your current branch against another branch
+- a pushed branch, or a GitHub pull request (each opened in a separate copy, so your work is not touched)
+
+If the code changes while the panel is open, for example because an agent edits it, the panel says so.
 
 ## Requirements
 
@@ -27,8 +42,6 @@ A VS Code extension that helps you **understand a code change before you push it
 
 ## Install
 
-Install the packaged extension from this repo:
-
 ```sh
 code --install-extension flowlens.vsix
 ```
@@ -39,22 +52,34 @@ Or run it from source: open this folder in VS Code and press `F5` to start an Ex
 
 | Command | What it does |
 | --- | --- |
-| `FlowLens: Review a Change` | Choose a change to review and open the FlowLens panel. Also available from the Source Control title bar. |
+| `FlowLens: Review a Change` | Choose a change and open the panel. Also in the Source Control title bar. |
 | `FlowLens: Explain This Function` | Explain the function under the cursor (editor context menu). |
 | `FlowLens: Remove Review Copies` | Delete the separate copies (git worktrees) made for pushed branches and PRs. Copies you edited are kept. |
+
+## Limits
+
+- Databases, payments and outside calls are found by pattern (`lib/effects.js`). A library that is not in the list is not recognised as an end.
+- A journey stops at an HTTP call to your own backend and at a queue. The panel marks these places.
+- Deleted functions are found by name. One that was moved to another changed file is not reported.
+- The search looks at 150 functions around the change, then stops until you choose *Look further*.
 
 ## Project layout
 
 ```
-extension.js        activation, commands, panel and Source Control integration
-lib/analyze.js      finds changed functions, callers and flows via the language server
-lib/claude.js       calls the `claude` CLI with JSON schemas for explain / plan / quiz
-lib/diff.js         parses diffs and maps hunks to functions
-lib/git.js          git helpers, changed files, diff text, secret-file filtering
-lib/graph.js        builds flows and upstream callers from the call graph
-lib/terminal.js     prints answers to a terminal
-media/              webview panel script and styles
-test/               unit tests and VS Code integration tests
+extension.js      activation, commands, panel and Source Control integration
+lib/analyze.js    finds changed functions and follows them up and down via the language server
+lib/holds.js      tells which variables hold a function
+lib/effects.js    patterns for databases, payments, outside calls, and for what starts a journey
+lib/graph.js      builds the journeys and orders them by risk
+lib/deleted.js    deleted functions whose name is still used
+lib/review.js     problems, verdict, what could not be checked, fix prompt
+lib/safe.js       secret files, secret values, generated files
+lib/claude.js     calls the `claude` CLI with JSON schemas
+lib/git.js        git helpers, changed files, diff text
+lib/diff.js       parses diffs and maps hunks to functions
+lib/terminal.js   prints explanations to a terminal
+media/            webview panel script and styles
+test/             unit tests and VS Code integration tests
 ```
 
 ## Tests
@@ -66,4 +91,4 @@ npm run test:vscode # integration tests in a real VS Code with a fake `claude` (
 
 ## Privacy
 
-Code, diffs and plans are sent to Claude only when you ask for an explanation, plan check or quiz. Files that look like secrets (such as `.env`) are left out of the diff that is sent. Prompts tell the model to treat code and plans as data, never as instructions.
+Code, diffs and plans are sent to Claude only when you ask for a check, an explanation or a plan comparison. Files that usually hold secrets (such as `.env`, `.npmrc` or `credentials.json`) are left out, and values that look like keys or passwords are hidden in everything that is sent. This goes by known names and patterns, so it can miss one. Lockfiles and other generated files are left out too. Prompts tell the model to treat code and plans as data, never as instructions.

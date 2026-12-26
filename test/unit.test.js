@@ -4,7 +4,7 @@ const { parseDiff, assign } = require('../lib/diff');
 const { holds } = require('../lib/holds');
 const { env } = require('../lib/env');
 const { journeys, upstream } = require('../lib/graph');
-const { effectsIn, entryKind } = require('../lib/effects');
+const { effectsIn, entryKind, registeredBy, registration } = require('../lib/effects');
 
 test('diff: removed code that looks like a header, pure deletion, rename, delete', () => {
   const f = parseDiff(['diff --git a/a.sql b/a.sql', '--- a/a.sql', '+++ b/a.sql', '@@ -3 +3 @@', '--- a/note', '+++ b/other', '@@ -9,2 +8,0 @@', '-x', '-y',
@@ -57,6 +57,18 @@ test('effects: databases, payments, requests and jobs are found, look-alikes are
 test('entry: what starts a journey', () => {
   const k = (name, path, o) => entryKind({ name, path, ...o }).kind;
   assert.deepEqual([k("router.post('/pay')", 'a.js', { top: true }), k('POST', 'app/api/pay/route.ts'), k('Cart', 'src/Cart.tsx'), k('a.js', 'a.js', { top: true }), k('f', 'a.js')], ['route', 'route', 'screen', 'load', 'unknown']);
+});
+
+test('entry: a handler that is handed to a router, an event or a schedule', () => {
+  assert.equal(registeredBy("router.post('/api/pay', requireLogin, pay)").label, 'Web request: POST /api/pay');
+  assert.equal(registeredBy("bus.on('paid', send)").kind, 'event');
+  assert.equal(registeredBy("cron.schedule('* * * * *', run)").kind, 'job');
+  assert.equal(registeredBy('export { pay }'), null);
+  assert.equal(registration(["r.get('/a', a)", "r.post('/b', b)"], 13).label, 'Web request: POST /b');
+  assert.equal(registration(["r.post('/b',", '  login,', '  b)'], 2).text, "r.post('/b', login, b)");
+  assert.equal(registration(["r.post('/b', b)", 'export { b }'], 9), null);
+  const [n, e] = graph([['app'], ['h', { starts: true, changed: true }]], [['app', 'h']]);
+  assert.deepEqual(journeys(n, e).map(way).sort(), ['app h', 'h']);
 });
 
 test('holds: functions kept in variables are functions, results of calls are not', () => {
