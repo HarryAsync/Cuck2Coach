@@ -1,8 +1,8 @@
 {
   "name": "flowlens",
   "displayName": "FlowLens",
-  "description": "Understand a code change before you push it: flows, impact, line explanations and plan check.",
-  "version": "0.2.0",
+  "description": "Shows what a code change can break, from start to end, before you push it, and gives you the prompt to fix it.",
+  "version": "0.3.0",
   "publisher": "local",
   "private": true,
   "engines": { "vscode": "^1.90.0" },

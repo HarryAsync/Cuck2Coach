@@ -2,15 +2,19 @@ const vscode = require('vscode');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { run, git, one, changedFiles, diffText } = require('./lib/git');
+const { run, git, one, changedFiles, diffText, share, fingerprint } = require('./lib/git');
 const { innermost } = require('./lib/diff');
 const { analyze, functionsOf } = require('./lib/analyze');
+const { deletedFunctions } = require('./lib/deleted');
+const { isSecret } = require('./lib/safe');
+const { KINDS } = require('./lib/effects');
+const rv = require('./lib/review');
 const claude = require('./lib/claude');
 const terminal = require('./lib/terminal');
 
 const WHOLE = 400, PART = 200; // a function longer than WHOLE lines is explained in parts of PART lines
 const sha = s => crypto.createHash('sha1').update(s).digest('hex');
-let ctx, panel, scm = null, review = null; // review: {root, base, label, plan, result, files}
+let ctx, panel, scm = null, watcher = null, reviews = 0, review = null; // review: {id, root, base, label, plan, files, result, local, print, stale, checking, check}
 const pending = new Map();
 const badges = new vscode.EventEmitter();
 
@@ -101,17 +105,81 @@ async function cleanup() {
 }
 
 /* the review */
-async function start(target) {
+async function start({ root, base, label, plan }) {
   await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'FlowLens', cancellable: true }, async (p, token) => {
-    const files = await changedFiles(target.root, target.base);
-    if (!files.length) return vscode.window.showInformationMessage(`FlowLens: no changes in "${target.label}".`);
-    const result = await analyze(target.root, files, message => p.report({ message }), () => token.isCancellationRequested);
+    const print = await fingerprint(root, base), files = await changedFiles(root, base);
+    if (!files.length) return vscode.window.showInformationMessage(`FlowLens: no changes in "${label}".`);
+    const say = message => p.report({ message });
+    const result = await analyze(root, files, say, () => token.isCancellationRequested);
     if (!result) return;
-    review = { ...target, files, result };
+    say('Looking for deleted functions that are still used');
+    const local = await rv.localProblems(root, files, await deletedFunctions(root, base, files));
+    review = { id: ++reviews, root, base, label, plan, files, result, local, print };
+    watch(root);
     showInSourceControl();
     openPanel();
     await sendState();
   });
+}
+
+/** An agent may edit files while the panel is open: say so, because line numbers and conclusions are then out of date. */
+function watch(root) {
+  watcher?.dispose();
+  let timer;
+  const look = uri => {
+    if (/[\\/](\.git|node_modules)[\\/]/.test(uri.fsPath)) return;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const at = review;
+      if (at?.root !== root) return;
+      const stale = await fingerprint(root, at.base).then(x => x !== at.print, () => false);
+      if (review === at && !!at.stale !== stale) { at.stale = stale; post({ type: 'stale', review: at.id, stale }); }
+    }, 800);
+  };
+  const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), '**/*'));
+  watcher = vscode.Disposable.from(w, w.onDidChange(look), w.onDidCreate(look), w.onDidDelete(look), { dispose: () => clearTimeout(timer) });
+}
+
+const MAX_CODE = 150000;
+/** Asks Claude for the conclusion on the first `shown` journeys. */
+async function conclude(shown) {
+  if (review.checking) return;
+  if (await fingerprint(review.root, review.base) !== review.print) {
+    const old = review;
+    await start(review);
+    if (review === old) return; // cancelled, or nothing is left to review
+  }
+  const at = review, { nodes, journeys } = at.result, on = journeys.slice(0, shown);
+  at.checking = true; at.error = null;
+  try {
+    await sendState();
+    const d = await diffText(at.root, at.base, MAX_CODE);
+    const ids = new Set(on.flatMap(j => [...j.steps.map(s => s.id), ...j.ends.map(e => e.id)]));
+    const all = [];
+    for (const n of [...ids].map(id => nodes[id])) if (!isSecret(n.path)) {
+      const t = await nodeText(n);
+      all.push({ name: n.name, path: n.path, start: n.start, changed: n.changed, text: t.text.split('\n').map((l, i) => `${n.start + i}: ${l}`).join('\n') });
+    }
+    const code = share(all, MAX_CODE), blind = rv.blindSpots(at.result, on.length, d);
+    const cut = code.filter(c => c.cut).map(c => c.name);
+    if (cut.length) blind.push(`Too long to send whole: ${cut.join(', ')}.`);
+    const answer = await claude.ask('review', claude.reviewPrompt({ diff: rv.numberDiff(d.text), journeys: on.map(j => rv.journeyText(j, nodes)), code, found: at.local.map(p => `${p.title} (${p.file}:${p.line})`), blind }));
+    const sent = [...code.map(c => ({ path: c.path, start: c.start, end: c.start + c.text.split('\n').length - 1 })),
+      ...at.files.filter(f => f.status !== 'deleted' && !d.left.includes(f.path) && !d.skipped.includes(f.path)).flatMap(f => f.hunks.map(h => ({ path: f.path, start: h.start - 3, end: h.end + 3 })))];
+    at.check = { ...rv.settle(answer, sent, on), blind, covered: on.length };
+  } catch (e) { at.error = e.message; } finally { at.checking = false; }
+  if (review === at) await sendState();
+}
+
+const problemsOf = r => [...r.local, ...(r.check?.problems || [])].sort((a, b) => (b.level === 'stop') - (a.level === 'stop'));
+const promptOf = p => { const j = review.result.journeys.find(x => x.id === p.journey); return rv.fixPrompt(p, j && rv.journeyText(j, review.result.nodes)); };
+
+async function lookFurther() {
+  const at = review;
+  const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'FlowLens: looking further' }, () => at.result.more());
+  if (!result || review !== at) return;
+  at.result = result;
+  await sendState();
 }
 
 async function nodeText(n) {
@@ -151,6 +219,7 @@ function explain(f) {
 }
 
 async function explainAndPrint(f, line) {
+  if (isSecret(f.path)) throw new Error('this file may hold secrets, so it is not sent to Claude');
   const parts = partsOf(f, line), done = [];
   try {
     for (const [i, p] of parts.entries()) {
@@ -163,14 +232,18 @@ async function explainAndPrint(f, line) {
 }
 
 async function sendState() {
-  const { nodes, ...rest } = review.result, view = {}, done = ctx.workspaceState.get('done', {});
+  const at = review, { nodes, more, ...rest } = at.result, view = {};
   for (const n of Object.values(nodes)) {
     view[n.id] = { ...n };
     if (!n.changed) continue;
     const f = await nodeText(n), ais = partsOf(f).map(p => ctx.globalState.get(keyOf(p)));
-    Object.assign(view[n.id], { ai: ais.every(Boolean) ? merge(ais) : undefined, done: !!done[keyOf(f)] });
+    view[n.id].ai = ais.every(Boolean) ? merge(ais) : undefined;
   }
-  post({ type: 'state', label: review.label, plan: review.plan || '', files: review.files.length, ...rest, nodes: view });
+  const problems = problemsOf(at);
+  if (review !== at) return;
+  post({ type: 'state', review: at.id, label: at.label, plan: at.plan || '', files: at.files.length, ...rest, nodes: view, kinds: KINDS, names: rv.CHECKS,
+    problems: problems.map(p => ({ ...p, prompt: promptOf(p) })), verdict: rv.verdict(problems, at.check), check: at.check && { checks: at.check.checks, unchecked: [...at.check.unchecked, ...at.check.blind], covered: at.check.covered },
+    checking: !!at.checking, error: at.error || '', stale: !!at.stale });
 }
 
 function openPanel() {
@@ -186,8 +259,11 @@ function openPanel() {
 <link rel="stylesheet" href="${src('panel.css')}"></head><body><div id="app"></div><script nonce="${nonce}" src="${src('panel.js')}"></script></body></html>`;
 }
 
+/** Only files that this review is about can be opened by name. */
+const known = p => review.files.some(f => f.path === p && f.status !== 'deleted') || Object.values(review.result.nodes).some(n => n.path === p) || review.local.some(x => x.uses?.some(u => u.path === p));
+
 async function onMessage(m) {
-  const n = m.id && review?.result.nodes[m.id];
+  const at = review, n = m.id && review?.result.nodes[m.id];
   try {
     if (m.type === 'ready') return review && await sendState();
     if (m.type === 'choose') return await choose();
@@ -195,25 +271,28 @@ async function onMessage(m) {
     if (m.type === 'refresh') return await start(review);
     if (m.type === 'open' && n) return await openAt(n.path, n.changed ? Math.max(n.line, n.hunks[0].start) : n.line);
     if (m.type === 'mention' && n?.mentions?.[m.i]) return await openAt(n.mentions[m.i].path, n.mentions[m.i].line);
-    if (m.type === 'openAt' && review.files.some(f => f.path === m.path && f.status !== 'deleted')) return await openAt(m.path, m.line);
+    if (m.type === 'openAt' && known(m.path)) return await openAt(m.path, m.line);
     if (m.type === 'diff') return await openDiff(n ? n.path : m.path, n ? Math.max(n.start, n.hunks[0]?.start || 0) : 0);
-    if (m.type === 'explain' && n) return post({ type: 'explained', id: n.id, ai: await explainAndPrint(await nodeText(n)) });
+    if (m.type === 'explain' && n) return post({ type: 'explained', review: at.id, id: n.id, ai: await explainAndPrint(await nodeText(n)) });
     if (m.type === 'all') return await openAll();
-    if (m.type === 'done' && n) {
-      const done = { ...ctx.workspaceState.get('done', {}) }, key = keyOf(await nodeText(n));
-      if (m.on) done[key] = 1; else delete done[key];
-      return await ctx.workspaceState.update('done', done);
+    if (m.type === 'check') return await conclude(Math.max(1, Math.min(200, m.shown | 0)));
+    if (m.type === 'more') return await lookFurther();
+    if (m.type === 'copy') {
+      const p = problemsOf(review).find(x => x.id === m.id);
+      if (!p) return;
+      await vscode.env.clipboard.writeText(promptOf(p));
+      return post({ type: 'copied', id: p.id });
     }
     if (m.type === 'plan') {
-      const at = review, d = await diffText(at.root, at.base);
+      const d = await diffText(at.root, at.base);
       const a = await claude.ask('plan', claude.planPrompt(m.text, d.text));
       // a location counts as confirmed only when it is on, or within 3 lines of, a changed line
       const sure = x => ({ ...x, ok: at.files.some(f => f.path === x.file && f.status !== 'deleted' && f.hunks.some(h => x.line >= h.start - 3 && x.line <= h.end + 3)) });
       const answer = { items: a.items.map(sure), unplanned: a.unplanned.map(sure) };
-      if (review === at) post({ type: m.type, ...answer, cut: d.cut, left: d.left, skipped: d.skipped });
+      post({ type: m.type, review: at.id, ...answer, cut: d.cut, left: d.left, skipped: d.skipped });
     }
   } catch (e) {
-    post({ type: 'error', of: m.type, id: m.id, text: e.message });
+    post({ type: 'error', review: at?.id, of: m.type, id: m.id, text: e.message });
     if (!['explain', 'plan'].includes(m.type)) fail(e);
   }
 }

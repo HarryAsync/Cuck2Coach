@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseDiff, assign } = require('../lib/diff');
+const { holds } = require('../lib/holds');
 const { env } = require('../lib/env');
 const { journeys, upstream } = require('../lib/graph');
 const { effectsIn, entryKind } = require('../lib/effects');
@@ -56,6 +57,11 @@ test('effects: databases, payments, requests and jobs are found, look-alikes are
 test('entry: what starts a journey', () => {
   const k = (name, path, o) => entryKind({ name, path, ...o }).kind;
   assert.deepEqual([k("router.post('/pay')", 'a.js', { top: true }), k('POST', 'app/api/pay/route.ts'), k('Cart', 'src/Cart.tsx'), k('a.js', 'a.js', { top: true }), k('f', 'a.js')], ['route', 'route', 'screen', 'load', 'unknown']);
+});
+
+test('holds: functions kept in variables are functions, results of calls are not', () => {
+  for (const [t, k] of [['pay = async (a: number) => { return a; }', 'function'], ['pay = a => a', 'function'], ['pay: Handler = async (req, res) => {}', 'function'], ['pay = (a = (1), b): Promise<{ x: 1 }> => a', 'function'], ['pay = <T,>(a: T) => a', 'function'], ['pay = function () {}', 'function'],
+    ['export const pay = () => 1', 'function'], ['cb = useCallback(async () => {}, [])', 'wrapped'], ["invite: wrap('x', async () => {})", 'wrapped'], ['total = cart.map(i => i.price)', null], ['total = (a + b).map((x) => x)', null], ['rows = await load(() => 1)', null], ['n = 1', null], ['ok = a === (b) => 1', null]]) assert.equal(holds(t), k, t);
 });
 
 test('env: usual install folders are searched after the given PATH', () => {
