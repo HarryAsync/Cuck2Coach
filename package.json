@@ -20,5 +20,5 @@
       "scm/title": [{ "command": "flowlens.review", "group": "navigation" }]
     }
   },
-  "scripts": { "test": "node --test test/unit.test.js", "test:vscode": "sh test/run-vscode.sh & a=$!; sh test/run-vscode.sh copy & b=$!; wait $a && wait $b" }
+  "scripts": { "test": "node --test test/unit.test.js test/repo.test.js", "test:vscode": "sh test/run-vscode.sh & a=$!; sh test/run-vscode.sh copy & b=$!; wait $a && wait $b" }
 }

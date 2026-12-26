@@ -1,6 +1,6 @@
 const vs = acquireVsCodeApi();
 const app = document.getElementById('app');
-let S = null, tab = 'flow', flow = 0, sel = null, plan = null, quiz = null, planText = '';
+let S = null, tab = 'flow', flow = 0, sel = null, plan = null, planText = '';
 const busy = new Set(), errors = {};
 
 /** el('p.dim', {onclick}, 'text', child): text is never parsed as HTML. */
@@ -20,13 +20,13 @@ const AI = () => el('span.src', { title: 'Written by Claude; it can be wrong' },
 function draw() {
   if (!S) return app.replaceChildren(el('main', null, el('p', null, 'No change is loaded.'), btn('Choose a change', () => send('choose'), { main: true })));
   const done = S.order.filter(id => S.nodes[id].done).length;
-  const tabs = { flow: 'Flows', plan: 'Plan check', quiz: 'Test yourself', rest: 'Files and blind spots' };
+  const tabs = { flow: 'Flows', plan: 'Plan check', rest: 'Files and blind spots' };
   app.replaceChildren(
     el('header', null,
       el('div.row', null, el('h1', null, S.label), btn('All changes', () => send('all')), btn('Refresh', () => send('refresh')), btn('Choose another change', () => send('choose'))),
       el('div.dim', null, `${plural(S.files, 'file')} and ${plural(S.order.length, 'function')} changed. ${done} of ${S.order.length} understood.`),
       el('nav', null, Object.entries(tabs).map(([k, t]) => el('button' + (tab === k ? '.on' : ''), { onclick: () => { tab = k; draw(); } }, t)))),
-    el('main', null, { flow: flowTab, plan: planTab, quiz: quizTab, rest: restTab }[tab]()));
+    el('main', null, { flow: flowTab, plan: planTab, rest: restTab }[tab]()));
 }
 
 function select(id, open = true) {
@@ -118,9 +118,9 @@ function explain(ids) {
   draw();
 }
 
-/* plan and quiz */
+/* plan */
 const place = x => (x.ok ? el('button.link', { onclick: () => send('openAt', { path: x.file, line: x.line }) }, `${x.file}:${x.line}`) : x.file ? el('span.dim', null, `${x.file}:${x.line}, not on a changed line`) : null);
-const limits = r => [r.cut && el('p.err', null, 'The change was too large. Claude saw only the first part, so this result is incomplete.'), r.left.length > 0 && el('p.dim', null, 'Not sent to Claude because they may hold secrets: ' + r.left.join(', '))];
+const limits = r => [r.cut.length > 0 && el('p.err', null, 'Too long to send whole, so this result is incomplete: ' + r.cut.join(', ')), r.left.length > 0 && el('p.dim', null, 'Not sent to Claude because they may hold secrets: ' + r.left.join(', '))];
 
 function planTab() {
   const wait = busy.has('plan'), icon = { done: '✓ Done', partial: '◐ Partly done', missing: '✗ Missing' };
@@ -132,15 +132,6 @@ function planTab() {
     plan && [limits(plan), el('h3', null, 'Planned ', AI()),
       plan.items.map(i => el('p', null, el('b.' + i.status, null, icon[i.status]), ` ${i.item}. ${i.note} `, place(i))),
       el('h3', null, 'Not in the plan ', AI()), plan.unplanned.length ? plan.unplanned.map(u => el('p', null, u.what + ' ', place(u))) : el('p', null, 'Claude found nothing that was not planned.')]);
-}
-
-function quizTab() {
-  const wait = busy.has('quiz');
-  return el('div', null,
-    el('p', null, 'Answer these in your own words before you push. If you cannot answer one, open the code it points to.'),
-    el('div.row', null, btn(wait ? 'Writing questions…' : quiz ? 'New questions' : 'Ask me 5 questions', () => { busy.add('quiz'); delete errors.quiz; send('quiz'); draw(); }, { main: true, disabled: wait }), el('span.dim', null, 'Sends the diff to Claude.')),
-    errors.quiz && el('p.err', null, errors.quiz),
-    quiz && [limits(quiz), quiz.questions.map(q => el('details', null, el('summary', null, q.question), el('p', null, q.answer + ' ', place(q))))]);
 }
 
 function restTab() {
@@ -159,7 +150,7 @@ function restTab() {
 
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'state') {
-    if (S?.label !== m.label) { plan = quiz = sel = null; flow = 0; planText = m.plan; }
+    if (S?.label !== m.label) { plan = sel = null; flow = 0; planText = m.plan; }
     S = m;
     if (!S.nodes[sel]) sel = null;
     if (!S.flows[flow]) flow = 0;
@@ -167,7 +158,6 @@ addEventListener('message', ({ data: m }) => {
     if (S.nodes[m.id]) S.nodes[m.id].ai = m.ai;
     if (busy.delete(m.id) && explain.queue?.length) return explain(explain.queue);
   } else if (m.type === 'plan') { plan = m; busy.delete('plan'); }
-  else if (m.type === 'quiz') { quiz = m; busy.delete('quiz'); }
   else if (m.type === 'error') { const k = m.of === 'explain' ? m.id : m.of; busy.delete(k); errors[k] = m.text; if (m.of === 'explain') explain.queue = []; }
   const y = scrollY;
   draw();

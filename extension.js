@@ -204,17 +204,17 @@ async function onMessage(m) {
       if (m.on) done[key] = 1; else delete done[key];
       return await ctx.workspaceState.update('done', done);
     }
-    if (m.type === 'plan' || m.type === 'quiz') {
+    if (m.type === 'plan') {
       const at = review, d = await diffText(at.root, at.base);
-      const a = await claude.ask(m.type, m.type === 'plan' ? claude.planPrompt(m.text, d.text) : claude.quizPrompt(d.text));
+      const a = await claude.ask('plan', claude.planPrompt(m.text, d.text));
       // a location counts as confirmed only when it is on, or within 3 lines of, a changed line
       const sure = x => ({ ...x, ok: at.files.some(f => f.path === x.file && f.status !== 'deleted' && f.hunks.some(h => x.line >= h.start - 3 && x.line <= h.end + 3)) });
-      const answer = m.type === 'plan' ? { items: a.items.map(sure), unplanned: a.unplanned.map(sure) } : { questions: a.questions.map(sure) };
-      if (review === at) post({ type: m.type, ...answer, cut: d.cut, left: d.left });
+      const answer = { items: a.items.map(sure), unplanned: a.unplanned.map(sure) };
+      if (review === at) post({ type: m.type, ...answer, cut: d.cut, left: d.left, skipped: d.skipped });
     }
   } catch (e) {
     post({ type: 'error', of: m.type, id: m.id, text: e.message });
-    if (!['explain', 'plan', 'quiz'].includes(m.type)) fail(e);
+    if (!['explain', 'plan'].includes(m.type)) fail(e);
   }
 }
 
