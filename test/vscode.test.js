@@ -8,7 +8,7 @@ exports.run = async () => {
   const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
   await api.start({ root, base: 'HEAD', label: 'Uncommitted changes' });
   const r = api.state().result, all = Object.values(r.nodes), by = n => all.find(x => x.name === n), names = ids => ids.map(i => r.nodes[i].name).sort();
-  fs.writeFileSync(process.env.FL_OUT, JSON.stringify({ type: 'state', label: 'Uncommitted changes', plan: '', files: api.state().files.length, ...r }));
+  fs.writeFileSync(process.env.FL_OUT, JSON.stringify({ review: 1, type: 'state', label: 'Uncommitted changes', plan: '', files: api.state().files.length, ...r }));
 
   assert.deepEqual(names(r.order), ["router.get('/pay')", 'added', 'calls.invite', 'long', 'price'].sort());
   assert.equal(by('untouched').changed, false);
@@ -18,7 +18,14 @@ exports.run = async () => {
   assert.ok(names(by('calls.invite').callees).includes('price') && names(by("router.get('/pay')").callees).includes('price'));
   assert.deepEqual(by("router.get('/pay')").callers, []);
   assert.ok(names(by('price').callers).includes('outer'), 'a callback inside a named function belongs to that function');
-  assert.ok(names(r.flows.map(f => f.root)).includes('checkout.test.js'));
+  const j = r.journeys.find(x => x.ends[0]?.kind === 'write');
+  assert.deepEqual(j.steps.map(s => r.nodes[s.id].name), ['checkout', 'price', 'saveOrder', 'write'], 'the way goes on after the changed function returned');
+  assert.equal(r.nodes[j.steps[2].back].name, 'checkout');
+  assert.equal(r.journeys[0], j, 'the one that changes data is first');
+  assert.ok(r.journeys.every(x => !r.nodes[x.root].test), 'a test starts no journey');
+  assert.equal(r.cut, false);
+  const local = api.state().local;
+  assert.deepEqual(local.filter(p => p.check === 'breaking').map(p => [p.level, p.name, p.file]), [['stop', 'oldTotal', 'src/report.js']]);
   assert.ok(by('price').mentions.some(m => m.path === 'src/legacy.js'), 'a use the server cannot see is still listed');
   assert.ok(r.other.some(o => o.path === 'notes.zzz'), 'changes outside functions are listed');
 
@@ -40,8 +47,26 @@ exports.run = async () => {
   assert.equal((await ask('plan', planPrompt('p', 'd'))).items.length, 1);
   const d = await require('../lib/git').diffText(root, 'HEAD');
   assert.ok(!d.text.includes('SECRET') && d.left.includes('.env') && d.text.includes('function added'));
+  assert.deepEqual([d.skipped, d.cut], [['package-lock.json'], []]);
+  await api.message({ type: 'check', shown: 4 });
+  const { check, error } = api.state();
+  assert.ok(!error, error);
+  assert.deepEqual(check.problems.map(p => [p.title, p.level, p.ok]), [['A wrong total can be saved', 'stop', true], ['made up place', 'check', false]]);
+  assert.equal(check.problems[0].journey, j.id);
+  assert.ok(check.blind.some(b => b.includes('.env')) && check.blind.some(b => b.includes('package-lock.json')));
+  const prompt = fs.readFileSync(process.env.FL_PROMPT, 'utf8');
+  assert.ok(prompt.includes('INSERT INTO orders') && !prompt.includes('SECRET'), 'the code at the end of the journey is sent, secrets are not');
+  await api.message({ type: 'copy', id: check.problems[0].id });
+  const copied = await vscode.env.clipboard.readText();
+  assert.ok(copied.includes('A wrong total can be saved') && copied.includes('checkout -> price (changed)'), copied);
   await api.message({ type: 'diff', id: by('price').id });
   const old = vscode.workspace.textDocuments.find(x => x.uri.scheme === 'flowlens');
   assert.match(old.getText(), /n \* 2/);
+  fs.appendFileSync(path.join(root, 'src/price.js'), '// edited by an agent\n');
+  for (let i = 0; i < 40 && !api.state().stale; i++) await new Promise(ok => setTimeout(ok, 250));
+  assert.ok(api.state().stale, 'an edit after the review is noticed');
+  const old1 = api.state().id;
+  await api.message({ type: 'check', shown: 4 });
+  assert.ok(api.state().id > old1 && api.state().check && !api.state().stale, 'the check looks at the new code');
   console.log('PASS all VS Code checks');
 };
