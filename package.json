@@ -1,0 +1,24 @@
+{
+  "name": "flowlens",
+  "displayName": "FlowLens",
+  "description": "Understand a code change before you push it: flows, impact, line explanations and plan check.",
+  "version": "0.2.0",
+  "publisher": "local",
+  "private": true,
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false, "description": "Language servers may run code from the project." } },
+  "contributes": {
+    "commands": [
+      { "command": "flowlens.review", "title": "FlowLens: Review a Change", "icon": "$(git-compare)" },
+      { "command": "flowlens.explainHere", "title": "FlowLens: Explain This Function" },
+      { "command": "flowlens.cleanup", "title": "FlowLens: Remove Review Copies" }
+    ],
+    "menus": {
+      "editor/context": [{ "command": "flowlens.explainHere", "group": "navigation@99" }],
+      "scm/title": [{ "command": "flowlens.review", "group": "navigation" }]
+    }
+  },
+  "scripts": { "test": "node --test test/unit.test.js", "test:vscode": "sh test/run-vscode.sh & a=$!; sh test/run-vscode.sh copy & b=$!; wait $a && wait $b" }
+}
