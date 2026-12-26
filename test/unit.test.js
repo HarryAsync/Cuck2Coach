@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseDiff, assign } = require('../lib/diff');
 const { env } = require('../lib/env');
-const { flows, upstream } = require('../lib/graph');
+const { journeys, upstream } = require('../lib/graph');
+const { effectsIn, entryKind } = require('../lib/effects');
 
 test('diff: removed code that looks like a header, pure deletion, rename, delete', () => {
   const f = parseDiff(['diff --git a/a.sql b/a.sql', '--- a/a.sql', '+++ b/a.sql', '@@ -3 +3 @@', '--- a/note', '+++ b/other', '@@ -9,2 +8,0 @@', '-x', '-y',
@@ -18,16 +19,43 @@ test('assign: innermost function wins, a hunk can touch two, the rest is reporte
   assert.deepEqual(other, [{ start: 40, end: 40 }]);
 });
 
-test('flows: call order, tests last, cycles still shown', () => {
-  const n = (id, changed, t) => [id, { id, changed: !!changed, test: !!t }];
-  const nodes = new Map([n('t', 0, 1), n('main'), n('a', 1), n('b', 1), n('x', 1), n('y')]);
-  const edges = [['t', 'a'], ['main', 'a'], ['a', 'b'], ['x', 'y'], ['y', 'x'], ['b', 'b']];
-  const loop = new Map([n('p'), n('q'), n('c', 1), n('r')]);
-  assert.deepEqual(flows(loop, [['p', 'q'], ['q', 'p'], ['q', 'c'], ['r', 'c']]).map(x => x.root).sort(), ['p', 'r'], 'a cycle that leads to a change is kept');
-  const f = flows(nodes, edges);
-  assert.deepEqual(f.map(x => x.root), ['main', 'x', 't']);
-  assert.deepEqual(f[0].steps, [{ id: 'main', depth: 0 }, { id: 'a', depth: 1 }, { id: 'b', depth: 2 }]);
-  assert.deepEqual([...upstream('b', edges)].sort(), ['a', 'main', 't']);
+const graph = (list, calls) => [
+  new Map(list.map(([id, o = {}]) => [id, { id, changed: false, test: false, effects: [], tests: [], entry: { kind: 'unknown' }, ...o }])),
+  calls.map(([from, to, ...lines]) => ({ from, to, lines: lines.length ? lines : [1] }))];
+const fx = (kind, line = 1) => ({ kind, line, text: kind });
+const way = j => j.steps.map(s => s.id).join(' ');
+
+test('journeys: from the start, through the change, to what a caller does with the result', () => {
+  const [n, e] = graph([['route'], ['checkout'], ['log', { effects: [fx('delete')] }], ['discount', { changed: true }], ['order'], ['pay', { effects: [fx('payment', 9)] }], ['t', { test: true }]],
+    [['route', 'checkout'], ['checkout', 'log', 2], ['checkout', 'discount', 3], ['checkout', 'order', 4], ['order', 'pay'], ['t', 'checkout']]);
+  const [j, ...rest] = journeys(n, e);
+  assert.equal(rest.length, 0, 'a test starts no journey');
+  assert.equal(way(j), 'route checkout discount order pay');
+  assert.equal(j.steps[3].back, 'checkout');
+  assert.deepEqual(j.ends.map(x => [x.kind, x.back]), [['payment', 'checkout']], 'what ran before the change is not affected');
+});
+
+test('journeys: riskiest first, changes on one way are merged, cycles do not hang', () => {
+  const [n, e] = graph([['a', { changed: true }], ['b', { changed: true, effects: [fx('write')] }], ['r', { changed: true, effects: [fx('read')] }], ['x', { changed: true }], ['y'], ['z', { changed: true, effects: [fx('payment')] }]],
+    [['a', 'b'], ['x', 'y'], ['y', 'x'], ['b', 'b']]);
+  const j = journeys(n, e);
+  assert.deepEqual(j.map(way), ['z', 'a b', 'r', 'x']);
+  assert.ok(j[1].why.includes('2 changed functions on the way') && j[1].why.includes('no test reaches the change'));
+  assert.deepEqual([...upstream('b', e)], ['a']);
+});
+
+test('effects: databases, payments, requests and jobs are found, look-alikes are not', () => {
+  const kind = l => effectsIn(l, 1)[0]?.kind;
+  for (const [l, k] of [['await prisma.order.create({ data })', 'write'], ['await User.findById(id)', 'read'], ['db.collection("a").deleteOne(q)', 'delete'], ['cur.execute("DELETE FROM users WHERE id=1")', 'delete'],
+    ['db.query("UPDATE users SET a = 1")', 'write'], ['await stripe.charges.create(x)', 'payment'], ['razorpay.orders.create(x)', 'payment'], ['await chargeCard(total)', 'payment'], ['await fetch("https://x.com/a")', 'api'],
+    ['const r = await fetch("/api/pay", o)', 'own'], ['axios.post(url, b)', 'api'], ['requests.get(url)', 'api'], ['emailQueue.add(job)', 'queue'], ['fs.writeFileSync(p, t)', 'file'], ['User.objects.filter(a=1)', 'read'], ['await order.save()', 'write'], ['self.session.add(user)', 'write']]) assert.equal(kind(l), k, l);
+  for (const l of ['cache.delete(key)', 'hash.update(x)', 'Object.create(null)', 'set.add(1)', 'await Promise.all(x)', '// await stripe.charges.create()', 'log("fetch(1)")', 'prefetch(x)', 'items.filter(Boolean)', 'el.remove()', 'ctx.save();', 'updateTotal(n)', 'const m = new Map()']) assert.equal(kind(l), undefined, l);
+  assert.deepEqual(effectsIn('/* a\n db.insert(1)\n*/\ndb.insert(1)', 10).map(e => e.line), [13]);
+});
+
+test('entry: what starts a journey', () => {
+  const k = (name, path, o) => entryKind({ name, path, ...o }).kind;
+  assert.deepEqual([k("router.post('/pay')", 'a.js', { top: true }), k('POST', 'app/api/pay/route.ts'), k('Cart', 'src/Cart.tsx'), k('a.js', 'a.js', { top: true }), k('f', 'a.js')], ['route', 'route', 'screen', 'load', 'unknown']);
 });
 
 test('env: usual install folders are searched after the given PATH', () => {
