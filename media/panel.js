@@ -1,177 +1,148 @@
 const vs = acquireVsCodeApi();
 const app = document.getElementById('app');
-let S = null, tab = 'flow', flow = 0, sel = null, plan = null, quiz = null, planText = '';
-const busy = new Set(), errors = {};
+let S = null, flow = 0, sel = null, full = false, small = false; // small: show the flows of a single step too
+let flipped = new Set(); // steps opened by hand in the short view, closed by hand in the full one
+const loading = new Set();
 
 /** el('p.dim', {onclick}, 'text', child): text is never parsed as HTML. */
 function el(spec, props, ...kids) {
   const [tag, ...cls] = spec.split('.'), e = document.createElement(tag);
   e.className = cls.join(' ');
-  Object.assign(e, props || {});
+  for (const [k, v] of Object.entries(props || {})) if (v !== undefined) k.includes('-') || k === 'role' ? e.setAttribute(k, v) : e[k] = v;
   e.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
   return e;
 }
 const send = (type, more) => vs.postMessage({ type, ...more });
-const btn = (text, onclick, more) => el('button.btn' + (more?.main ? '.main' : ''), { onclick, disabled: !!more?.disabled }, text);
+const link = (text, onclick, more) => el('button.link', { onclick, ...more }, text);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const FACT = () => el('span.src', { title: 'Computed by git and the language server' }, 'From code');
-const AI = () => el('span.src', { title: 'Written by Claude; it can be wrong' }, 'Claude');
+/** 'CallService.initiateCall' -> 'Initiate call'; a route or another name that is not one word stays as it is. */
+const title = name => { if (!/^[\w$.]+$/.test(name)) return name; const t = name.split('.').at(-1).replace(/[_$]+/g, ' ').replace(/([a-z\d])([A-Z])/g, '$1 $2').trim().toLowerCase(); return t ? t[0].toUpperCase() + t.slice(1) : name; };
+const label = id => S.names.labels[id] || title(S.nodes[id].name);
+const nameOf = f => S.names.flows[f.root]?.name || title(S.nodes[f.root].name);
+const where = n => `${n.name}\n${n.path}:${n.line}`;
 
 function draw() {
-  if (!S) return app.replaceChildren(el('main', null, el('p', null, 'No change is loaded.'), btn('Choose a change', () => send('choose'), { main: true })));
-  const done = S.order.filter(id => S.nodes[id].done).length;
-  const tabs = { flow: 'Flows', plan: 'Plan check', quiz: 'Test yourself', rest: 'Files and blind spots' };
+  if (!S) return app.replaceChildren(el('main.empty', null, el('p', null, 'No change is loaded.'), el('button.btn', { onclick: () => send('choose') }, 'Choose a change')));
+  const f = S.flows[flow], y = scrollY, at = document.activeElement?.dataset?.key;
   app.replaceChildren(
-    el('header', null,
-      el('div.row', null, el('h1', null, S.label), btn('All changes', () => send('all')), btn('Refresh', () => send('refresh')), btn('Choose another change', () => send('choose'))),
-      el('div.dim', null, `${plural(S.files, 'file')} and ${plural(S.order.length, 'function')} changed. ${done} of ${S.order.length} understood.`),
-      el('nav', null, Object.entries(tabs).map(([k, t]) => el('button' + (tab === k ? '.on' : ''), { onclick: () => { tab = k; draw(); } }, t)))),
-    el('main', null, { flow: flowTab, plan: planTab, quiz: quizTab, rest: restTab }[tab]()));
-}
-
-function select(id, open = true) {
-  sel = id;
-  if (!S.flows[flow]?.steps.some(s => s.id === id)) flow = Math.max(0, S.flows.findIndex(f => f.steps.some(s => s.id === id)));
-  if (open) send(S.nodes[id].changed ? 'diff' : 'open', { id });
-  const y = scrollY;
-  draw();
-  scrollTo(0, y);
-}
-
-/* flows */
-function flowTab() {
-  if (!S.flows.length) return el('p', null, 'No changed functions were found. See "Files and blind spots" for what did change.');
-  const f = S.flows[flow];
-  const step = d => { const id = S.order[S.order.indexOf(sel) + d]; if (id) select(id); };
-  const k = S.order.indexOf(sel);
-  return el('div', null,
-    el('div.row', { style: 'margin-bottom:14px' },
-      btn(k < 0 ? 'Start the tour' : 'Next change', () => step(1), { main: true, disabled: k === S.order.length - 1 }),
-      btn('Previous', () => step(-1), { disabled: k <= 0 }),
-      el('span.dim', null, k < 0 ? 'Changed functions, in the order the code runs.' : `Change ${k + 1} of ${S.order.length}`)),
     el('div.cols', null,
-      el('div', null, el('h3', { style: 'margin-top:0' }, 'Starts at'),
-        S.flows.map((x, i) => el('button.item' + (i === flow ? '.on' : ''), { onclick: () => { flow = i; select(x.steps.find(s => S.nodes[s.id].changed).id); } },
-          S.nodes[x.root].name, el('small', null, `${S.nodes[x.root].test ? 'Test, ' : ''}${plural(x.steps.filter(s => S.nodes[s.id].changed).length, 'change')}, ${S.nodes[x.root].path}`)))),
-      el('div', null, map(f), sel ? card(S.nodes[sel]) : el('p.dim', null, 'Click a function to open its code. A coloured outline means it changed, a dashed outline means it is a test.'))));
+      el('nav', { 'aria-label': 'Flows' }, list()),
+      el('main', null, f ? story(f) : el('p', null, 'No changed functions were found.'), left())),
+    el('footer', null, el('span', null, S.label), link('All changes', () => send('all')), link('Refresh', () => send('refresh')), link('Choose another change', () => send('choose')),
+      link(`Automatic explanations: ${S.auto ? 'on' : 'off'}`, () => send('auto'))));
+  if (at) [...document.querySelectorAll('[data-key]')].find(e => e.dataset.key === at)?.focus({ preventScroll: true });
+  scrollTo(0, y);
+  for (const [id, d] of [['prev', -1], ['next', 1]]) if (document.getElementById(id)) document.getElementById(id).disabled = !near(d);
+}
+/** Flows, then in a fold the changes that nothing was found to lead to or from. */
+function list() {
+  const item = (x, i) => el('button.flow' + (i === flow ? '.on' : ''), { onclick: () => pick(i), 'aria-current': i === flow ? 'true' : undefined }, nameOf(x));
+  const all = S.flows.map((x, i) => [x, i]), alone = all.filter(([x]) => x.main.length < 2), real = all.filter(([x]) => x.main.length > 1);
+  if (!real.length || alone.length < 3) return all.map(a => item(...a));
+  const open = small || alone.some(([, i]) => i === flow);
+  return [real.map(a => item(...a)), el('button.flow.dim', { 'data-key': 'small', 'aria-expanded': String(open), onclick: () => { small = !open; if (!small && alone.some(([, i]) => i === flow)) pick(real[0][1]); else draw(); } }, `${open ? '▾' : '▸'} ${alone.length} single changes`), open && alone.map(a => item(...a))];
+}
+function pick(i) { flow = i; sel = S.flows[i]?.root ?? null; flipped = new Set(); draw(); }
+function select(id) { sel = id; send('open', { id }); draw(); }
+
+/* one flow */
+function story(f) {
+  const n = S.names, does = n.flows[f.root]?.does;
+  const view = (text, on) => el('button' + (full === on ? '.on' : ''), { 'aria-pressed': String(full === on), onclick: () => { full = on; flipped = new Set(); draw(); } }, text);
+  return [
+    el('h1', null, nameOf(f)),
+    does ? el('p.does', null, does) : n.waiting ? el('p.dim', { role: 'status' }, 'Claude is reading this flow…')
+      : n.error ? el('p.err', null, n.error + ' ', link('Try again', () => send('names'))) : !S.auto && el('p', null, link('Describe these flows with Claude', () => send('names'))),
+    el('div.bar', null, el('div.views', { role: 'group', 'aria-label': 'How much to show' }, view('Main steps', false), view('Full flow', true)),
+      el('button.btn', { id: 'prev', 'data-key': 'prev', onclick: () => go(-1) }, 'Previous'), el('button.btn', { id: 'next', 'data-key': 'next', onclick: () => go(1) }, 'Next')),
+    el('div.steps', { onkeydown: walk }, diagram(f)),
+    sel && S.nodes[sel] && detail(S.nodes[sel])];
 }
 
-function map(f) {
-  const W = 178, H = 42, GX = 46, GY = 12, NS = 'http://www.w3.org/2000/svg', at = {}, used = [];
-  for (const { id, depth } of f.steps) { used[depth] ??= 0; at[id] = [10 + depth * (W + GX), 10 + used[depth]++ * (H + GY)]; }
-  const s = (t, a, ...k) => { const e = document.createElementNS(NS, t); for (const x in a) e.setAttribute(x, a[x]); e.append(...k); return e; };
-  const cut = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t), tail = (t, n) => (t.length > n ? '…' + t.slice(1 - n) : t);
-  const w = 20 + used.length * (W + GX) - GX, h = 20 + Math.max(...used) * (H + GY) - GY;
-  const lines = f.edges.map(([a, b]) => {
-    const x = at[a][0] + W, y = at[a][1] + H / 2, X = at[b][0], Y = at[b][1] + H / 2;
-    return s('path', { d: `M${x} ${y}C${x + GX / 2} ${y} ${X - GX / 2} ${Y} ${X} ${Y}` });
+/** The rows of a flow. Unchanged functions that a step calls are folded into it; changed ones always have their own row. */
+function diagram(f) {
+  const own = new Set(f.main.flatMap(r => r.ids)), shown = new Set();
+  const isOpen = key => flipped.has(key) !== full;
+  const flip = key => { flipped.has(key) ? flipped.delete(key) : flipped.add(key); draw(); };
+  /** Changed functions below `id` that have no row of their own here: they belong to another flow. */
+  const hidden = id => { const seen = new Set([id]), out = []; for (const x of seen) for (const k of S.nodes[x].callees) if (!own.has(k) && !seen.has(k)) { seen.add(k); if (S.nodes[k].changed) out.push(k); } return out.length; };
+  const fold = (key, count, changes) => el('button.fold' + (changes ? '.has' : ''), { 'data-key': 'fold:' + key, title: (isOpen(key) ? 'Hide' : 'Show what is inside') + (changes ? `, ${changes} changed` : ''), 'aria-expanded': String(isOpen(key)), onclick: () => flip(key) }, isOpen(key) ? '−' : `+${count}`);
+
+  const step = id => {
+    const n = S.nodes[id], again = shown.has(id);
+    shown.add(id);
+    const kids = n.callees.filter(k => k !== id && !own.has(k) && !S.nodes[k].test && !shown.has(k)), open = isOpen(id);
+    const ask = () => { loading.add(id); if (!full) flipped.add(id); send('more', { id }); draw(); };
+    const chip = again ? null : loading.has(id) ? el('span.fold', { role: 'status' }, '…')
+      : !n.loaded ? el('button.fold', { 'data-key': 'fold:' + id, title: 'Look up what this step calls', 'aria-label': 'Look up what this step calls', onclick: ask }, '+')
+        : kids.length ? fold(id, kids.length, hidden(id)) : null;
+    const none = n.loaded && !n.changed && flipped.has(id) && el('div.dim.note', null, n.external.length ? 'Only calls code outside this project: ' + n.external.slice(0, 6).join(', ') : 'Calls nothing else that could be found.');
+    const inside = !again && open && (kids.length ? kids.map(k => (shown.has(k) ? null : step(k))) : none);
+    return el('div.step' + (n.changed ? '.chg' : '') + (id === sel ? '.sel' : ''), null,
+      el('div.box', null, el('button.name', { 'data-key': 'step:' + id, 'data-id': id, title: where(n), 'aria-current': id === sel ? 'step' : undefined, onclick: () => select(id) }, label(id), n.changed && el('span.tag', null, 'Changed'), label(id) !== n.name && el('code', null, n.name)), chip),
+      inside && el('div.inside', null, inside));
+  };
+  return f.main.map(r => {
+    if (r.ids.length === 1) return step(r.ids[0]);
+    const key = r.kind;
+    return el('div.step.group', null,
+      el('div.box', null, el('button.name', { 'data-key': 'group:' + key, onclick: () => flip(key) }, r.kind === 'start' ? `Starts from ${plural(r.ids.length, 'place')}` : `${plural(r.ids.length, 'step')} in between`), fold(key, r.ids.length)),
+      isOpen(key) && el('div.inside', null, r.ids.map(step)));
   });
-  const boxes = f.steps.map(({ id }) => {
-    const n = S.nodes[id], [x, y] = at[id];
-    const g = s('g', { class: [n.changed && 'chg', n.test && 'test', id === sel && 'sel'].filter(Boolean).join(' '), tabindex: 0, role: 'button', 'aria-label': `${n.name}${n.changed ? ', changed' : ''}` },
-      s('title', {}, `${n.name}\n${n.path}:${n.line}`), s('rect', { x, y, width: W, height: H, rx: 4 }),
-      s('text', { x: x + 9, y: y + 18 }, (n.done ? '✓ ' : '') + cut(n.name, 23)), s('text', { x: x + 9, y: y + 33, class: 'p' }, tail(`${n.path}:${n.line}`, 28)));
-    g.onclick = () => select(id);
-    g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(id); } };
-    return g;
-  });
-  return el('div', { id: 'map' }, s('svg', { width: w, height: h }, ...lines, ...boxes));
 }
 
-const links = ids => el('ul', null, ids.map(id => el('li', null, el('button.link', { onclick: () => select(id) }, S.nodes[id].name), S.nodes[id].changed ? ' (changed)' : '', S.nodes[id].test ? ' (test)' : '')));
-
-function card(n) {
-  const wait = busy.has(n.id), ai = n.ai;
-  const quiet = n.callers.filter(id => !S.nodes[id].changed && !S.nodes[id].test);
-  const removed = n.hunks.flatMap(h => h.removed);
-  return el('section', null,
-    el('h2', null, n.name), el('div.dim', null, `${n.path}, lines ${n.start} to ${n.end}`),
-    el('div.row', { style: 'margin:10px 0' },
-      btn('Open code', () => send('open', { id: n.id })),
-      n.changed && btn('Open diff', () => send('diff', { id: n.id })),
-      n.changed && btn(n.done ? 'Understood ✓' : 'Mark as understood', () => { n.done = !n.done; send('done', { id: n.id, on: n.done }); draw(); })),
-    n.changed && [
-      el('h3', null, 'Explanation ', AI()),
-      ai ? [el('p', null, ai.does), ai.change && [el('b', null, 'What changed'), el('p', null, ai.change)], el('b', null, 'Check'), el('p', null, ai.check), btn('Show line by line in terminal', () => send('explain', { id: n.id })), el('p.dim', null, 'You can also hover any line of this function in the editor.')]
-        : el('div.row', null, btn(wait ? 'Claude is reading…' : 'Explain this function', () => explain([n.id]), { disabled: wait }),
-          !wait && S.order.filter(id => !S.nodes[id].ai).length > 1 && btn(`Explain all ${S.order.filter(id => !S.nodes[id].ai).length} changes`, () => explain(S.order.filter(id => !S.nodes[id].ai))),
-          !wait && el('span.dim', null, 'One Claude request for each function, more for very long ones.')),
-      errors[n.id] && el('p.err', null, errors[n.id]),
-      el('h3', null, 'Impact ', FACT()),
-      quiet.length ? [el('p', null, `${plural(quiet.length, 'direct caller')} did not change. Make sure ${quiet.length === 1 ? 'it still works' : 'they still work'}:`), links(quiet)] : el('p', null, 'No unchanged direct callers were found.'),
-      el('p' + (n.tests.length ? '' : '.partial'), null, n.tests.length ? `Reached by ${plural(n.tests.length, 'test')}:` : 'No test that reaches this function was found.'), n.tests.length > 0 && links(n.tests),
-      n.mentionCount > 100 && el('p.dim', null, `The name is too common for a text search (${n.mentionCount} places), so uses that the language server cannot see are not listed.`),
-      n.mentions.length > 0 && el('details', { style: 'margin-bottom:12px' }, el('summary', null, `The name also appears in ${plural(n.mentionCount, 'other place')}. Not confirmed as uses, so check them.`),
-        el('ul', null, n.mentions.map((m, i) => el('li', null, el('button.link', { onclick: () => send('mention', { id: n.id, i }) }, `${m.path}:${m.line}`), ` ${m.text}`))), n.mentionCount > 30 && el('p.dim', null, 'Only the first 30 are listed.')),
-      removed.length > 0 && [el('h3', null, 'Removed lines ', FACT()), el('pre', null, removed.join('\n'))],
-    ],
-    n.callees.length > 0 && [el('h3', null, 'Calls ', FACT()), links(n.callees)],
-    n.external.length > 0 && el('p.dim', null, 'Also calls code outside this project: ' + n.external.join(', ')));
+/** The step before (-1) or after (1) the selected one. The short view goes through main steps only, even when a fold is open. */
+function near(d) {
+  const all = [...document.querySelectorAll('.name[data-id]')], can = b => full || !b.closest('.inside');
+  for (let i = all.findIndex(b => b.dataset.id === sel) + d; all[i]; i += d) if (can(all[i])) return all[i];
 }
-
-function explain(ids) {
-  const [id, ...rest] = ids;
+function go(d) {
+  const id = near(d)?.dataset.id;
   if (!id) return;
-  busy.add(id); delete errors[id];
-  explain.queue = rest;
-  send('explain', { id });
-  draw();
+  select(id);
+  document.querySelector('.sel').scrollIntoView({ block: 'nearest' });
+  return true;
+}
+function walk(e) {
+  const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+  if (!d) return;
+  e.preventDefault();
+  if (go(d)) document.querySelector('.sel .name').focus({ preventScroll: true });
 }
 
-/* plan and quiz */
-const place = x => (x.ok ? el('button.link', { onclick: () => send('openAt', { path: x.file, line: x.line }) }, `${x.file}:${x.line}`) : x.file ? el('span.dim', null, `${x.file}:${x.line}, not on a changed line`) : null);
-const limits = r => [r.cut && el('p.err', null, 'The change was too large. Claude saw only the first part, so this result is incomplete.'), r.left.length > 0 && el('p.dim', null, 'Not sent to Claude because they may hold secrets: ' + r.left.join(', '))];
-
-function planTab() {
-  const wait = busy.has('plan'), icon = { done: '✓ Done', partial: '◐ Partly done', missing: '✗ Missing' };
-  return el('div', null,
-    el('p', null, 'Paste the plan you approved, with its edge cases. Claude compares it with the change and lists what is missing and what was added without being planned.'),
-    el('textarea', { value: planText, ariaLabel: 'Approved plan', oninput: e => { planText = e.target.value; } }),
-    el('div.row', { style: 'margin:8px 0 14px' }, btn(wait ? 'Comparing…' : 'Compare with the change', () => { if (!planText.trim()) return; busy.add('plan'); delete errors.plan; send('plan', { text: planText }); draw(); }, { main: true, disabled: wait }), el('span.dim', null, 'Sends the plan and the diff to Claude.')),
-    errors.plan && el('p.err', null, errors.plan),
-    plan && [limits(plan), el('h3', null, 'Planned ', AI()),
-      plan.items.map(i => el('p', null, el('b.' + i.status, null, icon[i.status]), ` ${i.item}. ${i.note} `, place(i))),
-      el('h3', null, 'Not in the plan ', AI()), plan.unplanned.length ? plan.unplanned.map(u => el('p', null, u.what + ' ', place(u))) : el('p', null, 'Claude found nothing that was not planned.')]);
+function detail(n) {
+  const ai = n.ai;
+  return el('section', { 'aria-label': 'Selected step' }, el('h2', null, label(n.id)),
+    ai ? [n.changed && ai.change && [el('h3', null, 'What changed'), el('p', null, ai.change)], el('h3', null, 'Explanation'), el('p', null, ai.does)]
+      : n.waiting ? el('p.dim', { role: 'status' }, 'Claude is reading this step…')
+        : el('p', null, n.error && el('span.err', null, n.error + ' '), link(n.error ? 'Try again' : 'Explain this step', () => { Object.assign(n, { waiting: true, error: undefined }); send('explain', { id: n.id }); draw(); })));
 }
 
-function quizTab() {
-  const wait = busy.has('quiz');
-  return el('div', null,
-    el('p', null, 'Answer these in your own words before you push. If you cannot answer one, open the code it points to.'),
-    el('div.row', null, btn(wait ? 'Writing questions…' : quiz ? 'New questions' : 'Ask me 5 questions', () => { busy.add('quiz'); delete errors.quiz; send('quiz'); draw(); }, { main: true, disabled: wait }), el('span.dim', null, 'Sends the diff to Claude.')),
-    errors.quiz && el('p.err', null, errors.quiz),
-    quiz && [limits(quiz), quiz.questions.map(q => el('details', null, el('summary', null, q.question), el('p', null, q.answer + ' ', place(q))))]);
-}
-
-function restTab() {
-  return el('div', null,
-    el('h3', { style: 'margin-top:0' }, 'Changes outside functions ', FACT()),
-    S.other.length ? el('ul', null, S.other.map(o => el('li', null, el('button.link', { onclick: () => send('diff', { path: o.path }) }, o.path), ` ${o.status}${o.hunks.length ? ', ' + plural(o.hunks.length, 'place') : ''}`))) : el('p', null, 'None.'),
-    el('h3', null, 'What this review cannot see'),
-    el('ul', null,
-      S.noServer.length > 0 && el('li.partial', null, `No language server answered for ${S.noServer.join(', ')}. Install its VS Code extension, then refresh.`),
-      S.cut && el('li.partial', null, 'The graph was cut at 4 levels of callers or 150 functions, so there are more callers than shown.'),
-      el('li', null, 'Older JavaScript that uses require(), and projects without a tsconfig.json or jsconfig.json, often show no callers from other files. Look at "The name also appears in" on each function.'),
-      el('li', null, 'Calls through HTTP, queues, configuration, reflection or macros may be missing.'),
-      el('li', null, 'If callers look incomplete, the language server may still be loading. Wait, then refresh.'),
-      el('li', null, 'A test that reaches a function does not prove that it checks the change.')));
+/** What the flows do not show: only there when there is something to say. */
+function left() {
+  const missed = [S.noServer.length > 0 && `Functions could not be read in ${S.noServer.join(', ')}. Install the VS Code extension for it, then refresh.`, S.cut && 'There are more callers than the flows show.'].filter(Boolean);
+  return [S.other.length > 0 && el('details', null, el('summary', null, `${plural(S.other.length, 'changed file')} with changes outside these flows`),
+    el('ul', null, S.other.map(o => el('li', null, link(o.path, () => send('diff', { path: o.path })), o.status === 'modified' ? '' : ` (${o.status})`)))),
+  missed.map(t => el('p.warn', null, t))];
 }
 
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'state') {
-    if (S?.label !== m.label) { plan = quiz = sel = null; flow = 0; planText = m.plan; }
+    const same = S?.label === m.label, root = same && S.flows[flow]?.root;
     S = m;
-    if (!S.nodes[sel]) sel = null;
-    if (!S.flows[flow]) flow = 0;
-  } else if (m.type === 'explained') {
-    if (S.nodes[m.id]) S.nodes[m.id].ai = m.ai;
-    if (busy.delete(m.id) && explain.queue?.length) return explain(explain.queue);
-  } else if (m.type === 'plan') { plan = m; busy.delete('plan'); }
-  else if (m.type === 'quiz') { quiz = m; busy.delete('quiz'); }
-  else if (m.type === 'error') { const k = m.of === 'explain' ? m.id : m.of; busy.delete(k); errors[k] = m.text; if (m.of === 'explain') explain.queue = []; }
-  const y = scrollY;
+    const i = S.flows.findIndex(f => f.root === root);
+    if (i < 0) return pick(0);
+    flow = i;
+    if (!S.nodes[sel]) sel = root;
+  } else if (!S) return;
+  else if (m.type === 'names') S.names = m.names;
+  else if (m.type === 'more') { loading.delete(m.id); for (const n of m.nodes) S.nodes[n.id] = n; }
+  else if (m.type === 'ai') {
+    if (!S.nodes[m.id]) return;
+    Object.assign(S.nodes[m.id], { ai: m.ai, waiting: m.waiting, error: m.error });
+    if (m.id !== sel) return; // nothing on screen changes
+  }
   draw();
-  scrollTo(0, y);
 });
 draw();
 send('ready');

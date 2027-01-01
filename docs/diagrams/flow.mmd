@@ -1,0 +1,16 @@
+flowchart TD
+  A["You run C2C: Review a Change"] --> B{"What to compare?"}
+  B -->|"Local changes or current branch"| D["Git finds the changed lines"]
+  B -->|"Pushed branch or PR"| C["Git and gh open a separate copy in a new window"]
+  C --> D
+  D --> E["VS Code language tools find the changed functions, their callers and what they call"]
+  E --> F["C2C makes one flow per changed action and folds the helpers"]
+  F --> G["Panel: main steps, or the full flow"]
+  F --> H{"Automatic explanations on?"}
+  H -->|"Yes"| I["Claude names the flows and explains changed functions, the one you open first"]
+  H -->|"No"| J["Names from the code, until you ask Claude"]
+  I --> K["Answers are saved and reused"]
+  K --> G
+  J --> G
+  G -->|"Click a step"| L["Its diff opens, with what changed and an explanation"]
+  G -->|"Open a helper"| M["VS Code looks up what it calls, one level deeper"]
