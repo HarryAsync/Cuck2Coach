@@ -1,8 +1,8 @@
 {
   "name": "flowlens",
-  "displayName": "FlowLens",
-  "description": "Understand a code change before you push it: flows, impact, line explanations and plan check.",
-  "version": "0.2.0",
+  "displayName": "C2C",
+  "description": "Understand a code change before you push it: flows in plain words, diffs and explanations.",
+  "version": "0.5.0",
   "publisher": "local",
   "private": true,
   "engines": { "vscode": "^1.90.0" },
@@ -11,10 +11,17 @@
   "capabilities": { "untrustedWorkspaces": { "supported": false, "description": "Language servers may run code from the project." } },
   "contributes": {
     "commands": [
-      { "command": "flowlens.review", "title": "FlowLens: Review a Change", "icon": "$(git-compare)" },
-      { "command": "flowlens.explainHere", "title": "FlowLens: Explain This Function" },
-      { "command": "flowlens.cleanup", "title": "FlowLens: Remove Review Copies" }
+      { "command": "flowlens.review", "title": "C2C: Review a Change", "icon": "$(git-compare)" },
+      { "command": "flowlens.explainHere", "title": "C2C: Explain This Function" },
+      { "command": "flowlens.cleanup", "title": "C2C: Remove Review Copies" }
     ],
+    "configuration": {
+      "title": "C2C",
+      "properties": {
+        "c2c.autoExplain": { "type": "boolean", "default": true, "description": "During a review, let Claude explain changed functions, and functions you stop at, without a click. Uses your Claude plan and sends their code to Claude." }
+      }
+    },
+    "configurationDefaults": { "diffEditor.codeLens": true },
     "menus": {
       "editor/context": [{ "command": "flowlens.explainHere", "group": "navigation@99" }],
       "scm/title": [{ "command": "flowlens.review", "group": "navigation" }]
